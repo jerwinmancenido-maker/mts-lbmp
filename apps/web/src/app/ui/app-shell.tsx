@@ -42,6 +42,8 @@ import { dashboardScopeLabel, dashboardTiles } from "./dashboard-tiles";
 import type { DashboardMetricKey } from "./dashboard-tiles";
 import { statusBadgeClass, toneBadgeClass, toneTextClass } from "./status-tone";
 import { deriveSyncHeader, type SyncState } from "./sync-label";
+import { tileToneForPending, type TileTone } from "./tile-tone";
+import { deviceNeedsSetup } from "./device-setup-state";
 import { receivingBranchCounts, withResolvedLineBranches } from "./receiving-review";
 import { parsePhilippineAddress, readDeliveryReceiptPhoto, type DrOcrConfidence, type DrOcrProgress, type DrOcrResult } from "./dr-ocr";
 import { setPhotoAuditUser, setPhotoUploadContext, takeNativeCameraPhoto, uploadCompressedImage, uploadPathForPhotoType } from "./media";
@@ -1902,8 +1904,6 @@ export function AppShell() {
     const submittedExpenses = dashboard?.expensesAwaitingApproval ?? branchScopedExpenses.filter((expense) => expense.status === "Submitted").length;
     const pendingCustomers = dashboard?.pendingCustomers ?? (bootstrap?.customers ?? []).filter((customer) => customer.status === "Pending").length;
     const pendingChatApprovals = operationChats.filter((thread) => thread.status === "Needs Approval").length;
-    const deviceNeedsSetup = hardwareTests.some((test) => [test.scannerResult, test.printerResult, test.cameraResult, test.signatureResult, test.pwaResult].includes("Fail"))
-      || !hardwareTests.length;
 
     if (tab === "dashboard") return failedDeliveries + noPrice + submittedExpenses + pendingCustomers;
     if (tab === "receiving") return noPrice;
@@ -1915,7 +1915,7 @@ export function AppShell() {
     if (tab === "customer") return pendingCustomers;
     if (tab === "chat") return pendingChatApprovals;
     if (tab === "admin") return auditLogs.slice(-24).length;
-    if (tab === "hardware") return deviceNeedsSetup ? 1 : 0;
+    if (tab === "hardware") return deviceNeedsSetup(hardwareTests) ? 1 : 0;
     return 0;
   }
 
@@ -1945,14 +1945,17 @@ export function AppShell() {
   }
 
   function tileToneForTab(tab: Tab) {
+    // R2-09: Home tiles follow the one launcher emphasis rule (tile-tone.ts).
+    // The Admin tile is a records tile — its audit-log count drives the
+    // badge only, never the emphasis.
+    if (tab === "admin") return "light";
     const count = tileCountForTab(tab);
     const urgent =
       tab === "delivery" && (dashboard?.failedDeliveries ?? 0) > 0 ||
       tab === "expenses" && branchScopedExpenses.some((expense) => expense.status === "Submitted") ||
-      tab === "chat" && operationChats.some((thread) => thread.status === "Needs Approval");
-    if (urgent || count >= 3) return "dark";
-    if (count > 0) return "medium";
-    return "light";
+      tab === "chat" && operationChats.some((thread) => thread.status === "Needs Approval") ||
+      tab === "hardware" && deviceNeedsSetup(hardwareTests);
+    return tileToneForPending(count, urgent);
   }
 
   function shouldIgnoreSwipe(target: EventTarget | null) {
@@ -2542,7 +2545,7 @@ function HardwarePrototype({
           description="Test the NB80 scanner, printer layout, and offline behavior before live operation."
           actions={[
             { key: "setup", label: "Device Setup", note: "Scanner / printer / offline", icon: Smartphone, tone: "dark", onClick: () => setMode("setup") },
-            { key: "history", label: "Test History", note: `${hardwareTests.length} records`, icon: ClipboardList, count: hardwareTests.length, tone: hardwareTests.length ? "medium" : "light", onClick: () => setMode("history") },
+            { key: "history", label: "Test History", note: `${hardwareTests.length} records`, icon: ClipboardList, count: hardwareTests.length, tone: "light", onClick: () => setMode("history") },
             { key: "scanner", label: "Scanner", note: scannerResult, icon: ScanLine, tone: scannerResult === "Fail" ? "dark" : "light", onClick: () => setMode("setup") },
             { key: "printer", label: "Printer", note: printerResult, icon: Printer, tone: printerResult === "Fail" ? "dark" : "light", onClick: () => setMode("setup") },
             { key: "image", label: "Image Attach", note: cameraResult, icon: Camera, tone: cameraResult === "Fail" ? "dark" : "light", onClick: () => setMode("setup") },
@@ -3334,7 +3337,7 @@ function AdminAudit({
           description="Open admin actions or review the audit trail. User and branch setup remains in Settings."
           actions={[
             { key: "actions", label: "Admin Actions", note: "Delete / restore", icon: ShieldCheck, tone: "dark", onClick: () => setMode("actions") },
-            { key: "audit", label: "Audit Trail", note: `${auditLogs.length} logs`, icon: ClipboardList, count: auditLogs.length, tone: auditLogs.length ? "dark" : "light", onClick: () => setMode("audit") },
+            { key: "audit", label: "Audit Trail", note: `${auditLogs.length} logs`, icon: ClipboardList, count: auditLogs.length, tone: "light", onClick: () => setMode("audit") },
             { key: "users", label: "Users", note: "Use Settings", icon: UserCog, tone: "light", onClick: () => setMode("actions") },
             { key: "branches", label: "Branches", note: "Use Settings", icon: Settings, tone: "light", onClick: () => setMode("actions") }
           ]}
@@ -4201,8 +4204,6 @@ function AccountPanel({
   );
 }
 
-type TileTone = "light" | "medium" | "dark";
-
 type ModuleTileAction = {
   key: string;
   label: string;
@@ -4235,8 +4236,11 @@ function ModuleTileLauncher({
         {actions.map((action) => {
           const Icon = action.icon;
           const count = action.count ?? 0;
+          // R2-09: a tile without an explicit tone follows the one launcher
+          // emphasis rule from its pending-work count (tile-tone.ts).
+          const tone = action.tone ?? tileToneForPending(count);
           return (
-            <button className={`homeTile ${action.tone ?? (count > 0 ? "dark" : "light")}`} key={action.key} onClick={action.onClick}>
+            <button className={`homeTile ${tone}`} key={action.key} onClick={action.onClick}>
               <div className="homeTileTop">
                 <Icon size={30} />
                 {count > 0 && <span className="homeTileBadge">{count}</span>}
@@ -8676,9 +8680,9 @@ function Packages({
           description="Find cargo, fix missing details, view movement, and print documents."
           actions={[
             { key: "action", label: "Action Needed", note: "Price, size, issues", icon: AlertTriangle, count: cargoFilterCount("Action"), tone: cargoFilterCount("Action") > 0 ? "dark" : "light", onClick: () => openCargoRecords("Action") },
-            { key: "waiting", label: "Waiting", note: "Ready for loading", icon: QrCode, count: cargoFilterCount("Waiting"), tone: cargoFilterCount("Waiting") > 0 ? "dark" : "light", onClick: () => openCargoRecords("Waiting") },
-            { key: "moving", label: "Moving", note: "Loaded or transit", icon: Truck, count: cargoFilterCount("Moving"), tone: cargoFilterCount("Moving") > 0 ? "medium" : "light", onClick: () => openCargoRecords("Moving") },
-            { key: "delivery", label: "Delivery", note: "Arrived / ready", icon: CheckCircle2, count: cargoFilterCount("Delivery"), tone: cargoFilterCount("Delivery") > 0 ? "medium" : "light", onClick: () => openCargoRecords("Delivery") },
+            { key: "waiting", label: "Waiting", note: "Ready for loading", icon: QrCode, count: cargoFilterCount("Waiting"), tone: tileToneForPending(cargoFilterCount("Waiting")), onClick: () => openCargoRecords("Waiting") },
+            { key: "moving", label: "Moving", note: "Loaded or transit", icon: Truck, count: cargoFilterCount("Moving"), tone: tileToneForPending(cargoFilterCount("Moving")), onClick: () => openCargoRecords("Moving") },
+            { key: "delivery", label: "Delivery", note: "Arrived / ready", icon: CheckCircle2, count: cargoFilterCount("Delivery"), tone: tileToneForPending(cargoFilterCount("Delivery")), onClick: () => openCargoRecords("Delivery") },
             { key: "issue", label: "Issues", note: "Failed or exception", icon: X, count: cargoFilterCount("Issue"), tone: cargoFilterCount("Issue") > 0 ? "dark" : "light", onClick: () => openCargoRecords("Issue") },
             { key: "all", label: "All Cargo", note: `${cargoFilterCount("All")} records`, icon: ClipboardList, count: cargoFilterCount("All"), tone: "light", onClick: () => openCargoRecords("All") }
           ]}
@@ -9268,7 +9272,7 @@ function Trips({
             ...(!isDeliveryOnlyTripUser
               ? [{ key: "create", label: "Create Trip", note: "Start truck movement", icon: Truck, tone: "dark" as TileTone, onClick: () => setMode("create") }]
               : []),
-            { key: "list", label: "Trip List", note: `${activeTrips.length} active / ${trips.length} total`, icon: CheckCircle2, count: activeTrips.length, tone: activeTrips.length ? "dark" : "light", onClick: () => setMode("active") },
+            { key: "list", label: "Trip List", note: `${activeTrips.length} active / ${trips.length} total`, icon: CheckCircle2, count: activeTrips.length, tone: tileToneForPending(activeTrips.length), onClick: () => setMode("active") },
             ...(isDeliveryOnlyTripUser
               ? [{
                   key: "returns",
@@ -9862,9 +9866,9 @@ function Delivery({
           title="What do you want to do?"
           description="Verify arrived cargo, deliver to receiver, collect payment, or handle failed delivery."
           actions={[
-            { key: "arrived", label: "Verify Arrived", note: `${arrivedPackages.length} to verify`, icon: CheckCircle2, count: arrivedPackages.length, tone: arrivedPackages.length ? "dark" : "light", onClick: () => setMode("arrived") },
-            { key: "deliver", label: "Deliver", note: `${readyPackages.length} ready`, icon: ClipboardList, count: readyPackages.length, tone: readyPackages.length ? "dark" : "light", onClick: () => setMode("deliver") },
-            { key: "collect", label: "Collect", note: `${unpaidPackages.length} unpaid`, icon: CreditCard, count: unpaidPackages.length, tone: unpaidPackages.length ? "dark" : "light", onClick: () => setMode("payments") },
+            { key: "arrived", label: "Verify Arrived", note: `${arrivedPackages.length} to verify`, icon: CheckCircle2, count: arrivedPackages.length, tone: tileToneForPending(arrivedPackages.length), onClick: () => setMode("arrived") },
+            { key: "deliver", label: "Deliver", note: `${readyPackages.length} ready`, icon: ClipboardList, count: readyPackages.length, tone: tileToneForPending(readyPackages.length), onClick: () => setMode("deliver") },
+            { key: "collect", label: "Collect", note: `${unpaidPackages.length} unpaid`, icon: CreditCard, count: unpaidPackages.length, tone: tileToneForPending(unpaidPackages.length), onClick: () => setMode("payments") },
             { key: "failed", label: "Failed / Return", note: `${failedPackages.length} issue`, icon: X, count: failedPackages.length, tone: failedPackages.length ? "dark" : "light", onClick: () => setMode("failed") }
           ]}
         />
@@ -10581,7 +10585,7 @@ function Payments({
           description="Record collections, check unpaid packages, review payment history, or prepare billing follow-up."
           actions={[
             { key: "record", label: "Record Payment", note: "Collect money", icon: CreditCard, tone: "dark", onClick: () => setMode("record") },
-            { key: "unpaid", label: "Unpaid", note: `${unpaidPackages.length} packages`, icon: AlertTriangle, count: unpaidPackages.length, tone: unpaidPackages.length ? "dark" : "light", onClick: () => setMode("unpaid") },
+            { key: "unpaid", label: "Unpaid", note: `${unpaidPackages.length} packages`, icon: AlertTriangle, count: unpaidPackages.length, tone: tileToneForPending(unpaidPackages.length), onClick: () => setMode("unpaid") },
             { key: "history", label: "History", note: `${payments.length} records`, icon: ClipboardList, count: payments.length, tone: "light", onClick: () => setMode("history") },
             { key: "billing", label: "Billing", note: "Invoices / reminders", icon: ReceiptText, tone: "light", onClick: () => setMode("billing") }
           ]}
@@ -11250,7 +11254,7 @@ function OperationsChat({
           actions={[
             { key: "global", label: "Global Chat", note: `${globalThread?.messages.length ?? 0} messages`, icon: MessageCircle, count: globalThread?.messages.length ? undefined : 0, tone: "light", onClick: () => setMode("global") },
             { key: "approvals", label: "Approvals", note: `${pendingPriceApprovals.length} price requests`, icon: CheckCircle2, count: pendingPriceApprovals.length, tone: pendingPriceApprovals.length ? "dark" : "light", onClick: () => setMode("approvals") },
-            { key: "request", label: "Request Price", note: `${packagesNeedingPrice.length} without price`, icon: CreditCard, count: packagesNeedingPrice.length, tone: packagesNeedingPrice.length ? "medium" : "light", onClick: () => setMode("request") },
+            { key: "request", label: "Request Price", note: `${packagesNeedingPrice.length} without price`, icon: CreditCard, count: packagesNeedingPrice.length, tone: tileToneForPending(packagesNeedingPrice.length), onClick: () => setMode("request") },
             { key: "threads", label: "All Threads", note: `${threads.length} conversations`, icon: ClipboardList, count: threads.length, tone: "light", onClick: () => setMode("threads") }
           ]}
         />
@@ -11758,9 +11762,9 @@ function CustomerPortal({
           title="What do you want to do?"
           description="Open customer accounts, check balances, prepare billing, or send shipment messages."
           actions={[
-            { key: "list", label: "Customer List", note: `${visibleCustomers.length} customers`, icon: ReceiptText, count: visibleCustomers.length, tone: visibleCustomers.length ? "dark" : "light", onClick: () => setMode("list") },
+            { key: "list", label: "Customer List", note: `${visibleCustomers.length} customers`, icon: ReceiptText, count: visibleCustomers.length, tone: "light", onClick: () => setMode("list") },
             { key: "add", label: "Add Customer", note: "Use Receive / Companies", icon: UserCog, tone: "light", onClick: () => setMode("list") },
-            { key: "billing", label: "Billing", note: `${visibleCustomers.filter((customer) => customer.status === "Pending").length} pending`, icon: CreditCard, count: visibleCustomers.filter((customer) => customer.status === "Pending").length, tone: visibleCustomers.some((customer) => customer.status === "Pending") ? "dark" : "light", onClick: () => setMode("list") },
+            { key: "billing", label: "Billing", note: `${visibleCustomers.filter((customer) => customer.status === "Pending").length} pending`, icon: CreditCard, count: visibleCustomers.filter((customer) => customer.status === "Pending").length, tone: tileToneForPending(visibleCustomers.filter((customer) => customer.status === "Pending").length), onClick: () => setMode("list") },
             { key: "messages", label: "Messages", note: "Shipment message", icon: ClipboardList, tone: "light", onClick: () => setMode("messages") }
           ]}
         />
