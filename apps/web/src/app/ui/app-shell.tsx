@@ -43,6 +43,7 @@ import type { DashboardMetricKey } from "./dashboard-tiles";
 import { statusBadgeClass, toneBadgeClass, toneTextClass } from "./status-tone";
 import { deriveSyncHeader, type SyncState } from "./sync-label";
 import { tileToneForPending, type TileTone } from "./tile-tone";
+import { deviceNeedsSetup } from "./device-setup-state";
 import { receivingBranchCounts, withResolvedLineBranches } from "./receiving-review";
 import { parsePhilippineAddress, readDeliveryReceiptPhoto, type DrOcrConfidence, type DrOcrProgress, type DrOcrResult } from "./dr-ocr";
 import { setPhotoAuditUser, setPhotoUploadContext, takeNativeCameraPhoto, uploadCompressedImage, uploadPathForPhotoType } from "./media";
@@ -1903,8 +1904,6 @@ export function AppShell() {
     const submittedExpenses = dashboard?.expensesAwaitingApproval ?? branchScopedExpenses.filter((expense) => expense.status === "Submitted").length;
     const pendingCustomers = dashboard?.pendingCustomers ?? (bootstrap?.customers ?? []).filter((customer) => customer.status === "Pending").length;
     const pendingChatApprovals = operationChats.filter((thread) => thread.status === "Needs Approval").length;
-    const deviceNeedsSetup = hardwareTests.some((test) => [test.scannerResult, test.printerResult, test.cameraResult, test.signatureResult, test.pwaResult].includes("Fail"))
-      || !hardwareTests.length;
 
     if (tab === "dashboard") return failedDeliveries + noPrice + submittedExpenses + pendingCustomers;
     if (tab === "receiving") return noPrice;
@@ -1916,7 +1915,7 @@ export function AppShell() {
     if (tab === "customer") return pendingCustomers;
     if (tab === "chat") return pendingChatApprovals;
     if (tab === "admin") return auditLogs.slice(-24).length;
-    if (tab === "hardware") return deviceNeedsSetup ? 1 : 0;
+    if (tab === "hardware") return deviceNeedsSetup(hardwareTests) ? 1 : 0;
     return 0;
   }
 
@@ -1951,13 +1950,11 @@ export function AppShell() {
     // badge only, never the emphasis.
     if (tab === "admin") return "light";
     const count = tileCountForTab(tab);
-    const deviceNeedsSetup = hardwareTests.some((test) => [test.scannerResult, test.printerResult, test.cameraResult, test.signatureResult, test.pwaResult].includes("Fail"))
-      || !hardwareTests.length;
     const urgent =
       tab === "delivery" && (dashboard?.failedDeliveries ?? 0) > 0 ||
       tab === "expenses" && branchScopedExpenses.some((expense) => expense.status === "Submitted") ||
       tab === "chat" && operationChats.some((thread) => thread.status === "Needs Approval") ||
-      tab === "hardware" && deviceNeedsSetup;
+      tab === "hardware" && deviceNeedsSetup(hardwareTests);
     return tileToneForPending(count, urgent);
   }
 
